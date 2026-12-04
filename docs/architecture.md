@@ -184,7 +184,7 @@ Memory: Luna estimates `file size + KV cache × context + 768 MB` and warns when
 
 - **Windows CPU speed.** An 8B model on CPU answers in seconds to tens of seconds depending on the processor. Measure on real hardware before promising response times.
 - **Processors without AVX2.** The Windows runtime will not start on them. Luna reports that the model could not load.
-- **macOS microphone permission.** `Info.plist` provides `NSMicrophoneUsageDescription`. A signed app is needed for a stable TCC permission. During `npm run tauri dev` the permission belongs to the terminal app that started Luna. A denied permission is suspected to deliver silence rather than an error, so Luna would show no problem; not yet confirmed.
+- **macOS microphone permission.** `Info.plist` provides `NSMicrophoneUsageDescription`, and `Entitlements.plist` grants `com.apple.security.device.audio-input`, which the hardened runtime requires for microphone access. A signed app is needed for a stable TCC permission. During `npm run tauri dev` the permission belongs to the terminal app that started Luna. A denied permission is suspected to deliver silence rather than an error, so Luna would show no problem; not yet confirmed.
 - **Windows microphone privacy.** Desktop apps can be blocked by "Let desktop apps access your microphone". Luna explains this when CPAL reports access denied; whether Windows reports denial or delivers silence has not been tested.
 - **macOS voice.** Parakeet, the voice helper, and speaker output have not been built or run on macOS.
 - **Memory during a conversation.** Parakeet (about 650 MB) and the voice helper (about 465 MB) are loaded only between the wake word and the end of the conversation, but together they need about 800 MB then.
