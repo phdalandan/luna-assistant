@@ -133,6 +133,7 @@ impl AppState {
         let history = history::recent(&self.db(), VISIBLE_HISTORY)?;
         let cancel = self.session.begin()?;
         let _finished = SessionGuard(&self.session);
+        self.session.discard_confirmation();
 
         let mut memory = self.session.memory();
         let result =

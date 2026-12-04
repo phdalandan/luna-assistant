@@ -114,8 +114,6 @@ impl Session {
         if active.is_some() {
             return Err(AssistantError::Busy);
         }
-        // A new request replaces any unanswered confirmation.
-        lock(&self.pending).take();
         let token = CancellationToken::new();
         *active = Some(token.clone());
         Ok(token)
@@ -137,6 +135,11 @@ impl Session {
             requests,
             created: Instant::now(),
         });
+    }
+
+    /// A new request replaces any unanswered confirmation. Transcribing the answer must not.
+    pub fn discard_confirmation(&self) {
+        lock(&self.pending).take();
     }
 
     pub fn take_confirmation(
@@ -219,6 +222,24 @@ mod tests {
         session.await_confirmation(7, vec![request.clone()]);
         assert_eq!(session.take_confirmation(7), Ok(vec![request]));
         assert!(session.take_confirmation(7).is_err());
+    }
+
+    /// Cloud transcription of a spoken "yes" begins work too, so it must keep the question.
+    #[test]
+    fn beginning_work_keeps_an_unanswered_confirmation_until_a_new_request() {
+        let session = Session::default();
+        let request: ControlRequest = serde_json::from_value(
+            json!({"action": "unlock", "target": {"entities": ["lock.front_door"]}}),
+        )
+        .unwrap();
+        session.await_confirmation(7, vec![request]);
+
+        let _token = session.begin().unwrap();
+        session.finish();
+        assert_eq!(session.pending_confirmation(), Some(7));
+
+        session.discard_confirmation();
+        assert_eq!(session.pending_confirmation(), None);
     }
 
     #[test]
