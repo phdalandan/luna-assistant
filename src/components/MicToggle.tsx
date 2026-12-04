@@ -25,7 +25,6 @@ export function MicToggle() {
       className="mic-toggle"
       type="button"
       role="switch"
-      data-state={voice}
       aria-checked={on}
       aria-label={VOICE_LABELS[voice]}
       title={VOICE_LABELS[voice]}

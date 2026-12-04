@@ -178,16 +178,24 @@ export function AssistantView() {
           onChange={(e) => setText(e.target.value)}
         />
         {pending ? (
-          <button className="button-secondary" type="button" onClick={stop}>
-            Stop
+          <button
+            className="composer-button"
+            type="button"
+            aria-label="Stop"
+            title="Stop"
+            onClick={stop}
+          >
+            <StopIcon />
           </button>
         ) : (
           <button
-            className="button-secondary"
+            className="composer-button"
             type="submit"
+            aria-label="Send"
+            title="Send"
             disabled={!text.trim()}
           >
-            Send
+            <SendIcon />
           </button>
         )}
       </form>
@@ -276,5 +284,25 @@ function Exchange({ interaction, respond }: ExchangeProps) {
         <time className="time">{formatTime(interaction.createdAt)}</time>
       </div>
     </div>
+  );
+}
+
+/** Tabler "arrow-up" icon. */
+function SendIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M12 5l0 14" />
+      <path d="M18 11l-6 -6" />
+      <path d="M6 11l6 -6" />
+    </svg>
+  );
+}
+
+/** Tabler "player-stop" icon. */
+function StopIcon() {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M5 5m0 2a2 2 0 0 1 2 -2h10a2 2 0 0 1 2 2v10a2 2 0 0 1 -2 2h-10a2 2 0 0 1 -2 -2z" />
+    </svg>
   );
 }

@@ -16,17 +16,19 @@ export function App() {
   return (
     <div className="app">
       <nav className="tabs" aria-label="Sections">
-        {VIEWS.map(({ id, label }) => (
-          <button
-            key={id}
-            type="button"
-            className="tab"
-            aria-current={view === id ? "page" : undefined}
-            onClick={() => setView(id)}
-          >
-            {label}
-          </button>
-        ))}
+        <div className="tab-group">
+          {VIEWS.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              className="tab"
+              aria-current={view === id ? "page" : undefined}
+              onClick={() => setView(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
         <MicToggle />
       </nav>
       <main className="content">

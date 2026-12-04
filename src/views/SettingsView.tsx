@@ -196,173 +196,183 @@ export function SettingsView() {
             </span>
           )}
         </legend>
-        {connection && <p className="status-line">{connection}</p>}
-        {suggestions.map((instance) => (
-          <button
-            key={instance.url}
-            type="button"
-            className="suggestion"
-            onClick={() => update({ homeAssistantUrl: instance.url })}
-          >
-            <span>{instance.name}</span>
-            <span className="model-details">{instance.url}</span>
-          </button>
-        ))}
-        <input
-          className="input"
-          type="url"
-          aria-label="Address"
-          placeholder="http://homeassistant.local:8123"
-          value={draft.homeAssistantUrl}
-          onChange={(e) => update({ homeAssistantUrl: e.target.value })}
-        />
-        <label className="field">
-          <span>Access token</span>
+        <div className="group">
+          {connection && <p className="status-line">{connection}</p>}
+          {suggestions.map((instance) => (
+            <button
+              key={instance.url}
+              type="button"
+              className="suggestion"
+              onClick={() => update({ homeAssistantUrl: instance.url })}
+            >
+              <span>{instance.name}</span>
+              <span className="model-details">{instance.url}</span>
+            </button>
+          ))}
           <input
             className="input"
-            type="password"
-            autoComplete="off"
-            placeholder={hasToken ? "Saved" : ""}
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
+            type="url"
+            aria-label="Address"
+            placeholder="http://homeassistant.local:8123"
+            value={draft.homeAssistantUrl}
+            onChange={(e) => update({ homeAssistantUrl: e.target.value })}
           />
-        </label>
+          <label className="field">
+            <span>Access token</span>
+            <input
+              className="input"
+              type="password"
+              autoComplete="off"
+              placeholder={hasToken ? "Saved" : ""}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+            />
+          </label>
+        </div>
       </fieldset>
 
       <fieldset>
         <legend>AI Models</legend>
-        <ModeControl
-          label="AI location"
-          value={draft.inference}
-          onChange={switchMode}
-        />
-        {draft.inference === "local" ? (
-          <>
-            {models && (
-              <ModelPicker models={models} engine={status?.engine}>
-                <label className="field">
-                  <span>Context length</span>
-                  <select
-                    className="input"
-                    value={draft.contextLength}
-                    onChange={(e) =>
-                      update({ contextLength: Number(e.target.value) })
-                    }
-                  >
-                    {CONTEXT_LENGTHS.map((length) => (
-                      <option key={length} value={length}>
-                        {length.toLocaleString()} tokens
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </ModelPicker>
-            )}
-            {modelsError && <p className="error">{modelsError}</p>}
-          </>
-        ) : (
-          <CloudSettings
-            settings={draft}
-            update={update}
-            models={cloudModels}
-            apiKey={apiKeys[draft.cloudProvider] ?? ""}
-            setApiKey={setApiKey}
-            savedKeys={savedKeys}
-            removeKey={removeKey}
+        <div className="group">
+          <ModeControl
+            label="AI location"
+            value={draft.inference}
+            onChange={switchMode}
           />
-        )}
+          {draft.inference === "local" ? (
+            <>
+              {models && (
+                <ModelPicker models={models} engine={status?.engine}>
+                  <label className="field">
+                    <span>Context length</span>
+                    <select
+                      className="input"
+                      value={draft.contextLength}
+                      onChange={(e) =>
+                        update({ contextLength: Number(e.target.value) })
+                      }
+                    >
+                      {CONTEXT_LENGTHS.map((length) => (
+                        <option key={length} value={length}>
+                          {length.toLocaleString()} tokens
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </ModelPicker>
+              )}
+              {modelsError && <p className="error">{modelsError}</p>}
+            </>
+          ) : (
+            <CloudSettings
+              settings={draft}
+              update={update}
+              models={cloudModels}
+              apiKey={apiKeys[draft.cloudProvider] ?? ""}
+              setApiKey={setApiKey}
+              savedKeys={savedKeys}
+              removeKey={removeKey}
+            />
+          )}
+        </div>
       </fieldset>
 
       <fieldset>
         <legend>Speech</legend>
-        <VoiceModels />
-        <label className="field">
-          <span>Voice</span>
-          <select
-            className="input"
-            value={draft.voice}
-            onChange={(e) => update({ voice: e.target.value })}
-          >
-            {voices.map((voice) => (
-              <option key={voice.id} value={voice.id}>
-                {voice.name} ({voice.accent})
-              </option>
-            ))}
-          </select>
-        </label>
-        <div className="field">
-          <span>Speech recognition</span>
-          <ModeControl
-            label="Speech recognition"
-            value={draft.speechRecognition}
-            onChange={switchSpeechRecognition}
-          />
+        <div className="group">
+          <VoiceModels />
+          <label className="field">
+            <span>Voice</span>
+            <select
+              className="input"
+              value={draft.voice}
+              onChange={(e) => update({ voice: e.target.value })}
+            >
+              {voices.map((voice) => (
+                <option key={voice.id} value={voice.id}>
+                  {voice.name} ({voice.accent})
+                </option>
+              ))}
+            </select>
+          </label>
+          <div className="field">
+            <span>Speech recognition</span>
+            <ModeControl
+              label="Speech recognition"
+              value={draft.speechRecognition}
+              onChange={switchSpeechRecognition}
+            />
+          </div>
+          {draft.speechRecognition === "cloud" && (
+            <ApiKeyField
+              label="OpenAI API key"
+              value={apiKeys.openai ?? ""}
+              onChange={(key) => setApiKey("openai", key)}
+              saved={savedKeys.includes("openai")}
+              onRemove={() => removeKey("openai")}
+            />
+          )}
+          <label className="field">
+            <span>Wake phrase</span>
+            <input
+              className="input"
+              autoComplete="off"
+              spellCheck={false}
+              value={draft.wakeWord}
+              onChange={(e) => update({ wakeWord: e.target.value })}
+            />
+          </label>
         </div>
-        {draft.speechRecognition === "cloud" && (
-          <ApiKeyField
-            label="OpenAI API key"
-            value={apiKeys.openai ?? ""}
-            onChange={(key) => setApiKey("openai", key)}
-            saved={savedKeys.includes("openai")}
-            onRemove={() => removeKey("openai")}
-          />
-        )}
-        <label className="field">
-          <span>Wake phrase</span>
-          <input
-            className="input"
-            autoComplete="off"
-            spellCheck={false}
-            value={draft.wakeWord}
-            onChange={(e) => update({ wakeWord: e.target.value })}
-          />
-        </label>
       </fieldset>
 
       <fieldset>
         <legend>Microphone</legend>
-        <select
-          className="input"
-          aria-label="Microphone"
-          value={draft.microphone ?? ""}
-          onChange={(e) => update({ microphone: e.target.value || null })}
-        >
-          <option value="">System default</option>
-          {microphones.map((microphone) => (
-            <option key={microphone.id} value={microphone.id}>
-              {microphone.name}
-            </option>
-          ))}
-          {microphoneMissing && (
-            <option value={draft.microphone ?? ""}>Not connected</option>
-          )}
-        </select>
+        <div className="group">
+          <select
+            className="input"
+            aria-label="Microphone"
+            value={draft.microphone ?? ""}
+            onChange={(e) => update({ microphone: e.target.value || null })}
+          >
+            <option value="">System default</option>
+            {microphones.map((microphone) => (
+              <option key={microphone.id} value={microphone.id}>
+                {microphone.name}
+              </option>
+            ))}
+            {microphoneMissing && (
+              <option value={draft.microphone ?? ""}>Not connected</option>
+            )}
+          </select>
+        </div>
       </fieldset>
 
       <fieldset>
         <legend>General</legend>
-        <label className="toggle">
-          <span>Launch at login</span>
-          <input
-            type="checkbox"
-            role="switch"
-            checked={launchAtLogin}
-            onChange={(e) =>
-              run(() =>
-                api.setLaunchAtLogin(e.target.checked).then(setLaunchAtLogin),
-              )
-            }
-          />
-        </label>
-        <div className="toggle">
-          <span>Conversation history</span>
-          <button
-            className="button-link"
-            type="button"
-            onClick={() => run(api.clearHistory)}
-          >
-            Clear
-          </button>
+        <div className="group">
+          <label className="toggle">
+            <span>Launch at login</span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={launchAtLogin}
+              onChange={(e) =>
+                run(() =>
+                  api.setLaunchAtLogin(e.target.checked).then(setLaunchAtLogin),
+                )
+              }
+            />
+          </label>
+          <div className="toggle">
+            <span>Conversation history</span>
+            <button
+              className="button-link"
+              type="button"
+              onClick={() => run(api.clearHistory)}
+            >
+              Clear
+            </button>
+          </div>
         </div>
       </fieldset>
 
