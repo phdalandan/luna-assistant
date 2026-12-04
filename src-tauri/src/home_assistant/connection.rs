@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use futures_util::stream::SplitStream;
+use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
@@ -98,18 +98,10 @@ pub async fn connect(
         .map_err(|_| HaError::Timeout)?
         .map_err(|error| HaError::Connect(error.to_string()))?;
     let (mut sink, mut stream) = socket.split();
-
-    expect_type(&next_json(&mut stream).await?, "auth_required")?;
-    let auth = json!({"type": "auth", "access_token": token.expose()});
-    sink.send(Message::text(auth.to_string()))
+    // A server that accepts the socket but never answers would otherwise hang the connection.
+    tokio::time::timeout(CONNECT_TIMEOUT, log_in(&mut sink, &mut stream, token))
         .await
-        .map_err(|_| HaError::Disconnected)?;
-    let reply = next_json(&mut stream).await?;
-    match message_type(&reply) {
-        "auth_ok" => check_version(reply.get("ha_version").and_then(Value::as_str))?,
-        "auth_invalid" => return Err(HaError::AuthInvalid),
-        other => return Err(HaError::Protocol(other.to_owned())),
-    }
+        .map_err(|_| HaError::Timeout)??;
 
     let (writer, mut outgoing) = mpsc::unbounded_channel::<Message>();
     tokio::spawn(async move {
@@ -132,6 +124,24 @@ pub async fn connect(
         reader,
     };
     Ok((connection, events))
+}
+
+async fn log_in(
+    sink: &mut SplitSink<Socket, Message>,
+    stream: &mut SplitStream<Socket>,
+    token: &AccessToken,
+) -> Result<(), HaError> {
+    expect_type(&next_json(stream).await?, "auth_required")?;
+    let auth = json!({"type": "auth", "access_token": token.expose()});
+    sink.send(Message::text(auth.to_string()))
+        .await
+        .map_err(|_| HaError::Disconnected)?;
+    let reply = next_json(stream).await?;
+    match message_type(&reply) {
+        "auth_ok" => check_version(reply.get("ha_version").and_then(Value::as_str)),
+        "auth_invalid" => Err(HaError::AuthInvalid),
+        other => Err(HaError::Protocol(other.to_owned())),
+    }
 }
 
 impl Connection {
@@ -417,6 +427,17 @@ mod tests {
         let result = connection.request(json!({"type": "get_states"})).await;
         assert_eq!(result, Err(HaError::Disconnected));
         assert!(events.recv().await.is_none());
+    }
+
+    /// Real time: with a paused clock the socket timeout fires first and hides the login one.
+    #[tokio::test]
+    async fn silent_server_times_out_instead_of_hanging() {
+        let url = server(|socket| async move {
+            let _open = socket;
+            std::future::pending::<()>().await;
+        })
+        .await;
+        assert_eq!(connect(&url, &token()).await.err(), Some(HaError::Timeout));
     }
 
     #[tokio::test]
