@@ -849,12 +849,20 @@ fn words(text: &str) -> HashSet<String> {
 
 /// "Wi-Fi" and "wi fi" are written "WiFi" in device names.
 pub(super) fn join_compounds(words: Vec<String>) -> Vec<String> {
+    let letter = |word: &str| word.len() == 1 && word.chars().all(|c| c.is_ascii_alphabetic());
     let mut joined: Vec<String> = Vec::with_capacity(words.len());
+    let mut spelled = false;
     for word in words {
         if word == "fi" && joined.last().is_some_and(|last| last == "wi") {
             joined.pop();
             joined.push("wifi".into());
+            spelled = false;
+        // Speech recognition spells short names out: "A C" is "AC", "T V" is "TV".
+        } else if letter(&word) && joined.last().is_some_and(|last| spelled || letter(last)) {
+            joined.last_mut().expect("checked above").push_str(&word);
+            spelled = true;
         } else {
+            spelled = false;
             joined.push(word);
         }
     }
@@ -893,12 +901,14 @@ pub(super) fn tokens(text: &str) -> Vec<String> {
         })
         .collect();
     let mut words = join_compounds(cleaned.split_whitespace().map(str::to_owned).collect());
-    while words.len() > 1
-        && words
-            .first()
-            .is_some_and(|word| FILLER.contains(&word.as_str()))
-    {
-        words.remove(0);
+    loop {
+        if words.len() > 2 && words[0] == "never" && words[1] == "mind" {
+            words.drain(..2);
+        } else if words.len() > 1 && FILLER.contains(&words[0].as_str()) {
+            words.remove(0);
+        } else {
+            break;
+        }
     }
     while words.len() > 1
         && words
@@ -1158,6 +1168,17 @@ mod tests {
         );
         assert_eq!(parse("Turn it on and set it to 26"), None);
         assert_eq!(parse("set the scene"), None);
+    }
+
+    #[test]
+    fn spelled_out_names_and_never_mind_are_read_as_meant() {
+        assert_eq!(
+            tokens("Is the bedroom A C on"),
+            ["is", "the", "bedroom", "ac", "on"]
+        );
+        assert_eq!(tokens("turn on a light"), ["turn", "on", "a", "light"]);
+        assert_eq!(tokens("Never mind, turn it off."), ["turn", "it", "off"]);
+        assert_eq!(tokens("never mind"), ["never", "mind"]);
     }
 
     #[test]

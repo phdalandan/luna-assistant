@@ -168,8 +168,9 @@ fn write(bytes: &[u8]) -> io::Result<()> {
     stdout.flush()
 }
 
+/// Half the cores, at most 4: more threads land on efficiency cores and slow every reply.
 fn threads() -> i32 {
-    std::thread::available_parallelism().map_or(2, |count| count.get().min(8)) as i32
+    std::thread::available_parallelism().map_or(2, |count| (count.get() / 2).clamp(1, 4)) as i32
 }
 
 #[cfg(test)]

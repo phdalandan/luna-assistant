@@ -290,12 +290,7 @@ async fn a_short_conversation_reads_naturally_and_varies() {
     }
     assert_eq!(
         replies,
-        [
-            "Done.",
-            "You got it, 50%.",
-            "Dimmed to 20%.",
-            "You're welcome."
-        ]
+        ["Done.", "You got it, 50%.", "Okay, 20%.", "Happy to help."]
     );
     assert_eq!(model.passes(), 0);
 }
@@ -467,7 +462,7 @@ async fn brightness_and_temperature_follow_ups_skip_the_model() {
             .ask(&model, "Can you set the brightness to 10%")
             .await
             .text,
-        "Dimmed to 10%."
+        "Okay, 10%."
     );
     conversation.ask(&model, "Is the thermostat on?").await;
     assert_eq!(
@@ -486,7 +481,10 @@ async fn failed_commands_are_reported_and_not_remembered_as_changes() {
     let reply = conversation
         .ask_with(&model, &api, "Turn on the porch light")
         .await;
-    assert_eq!(reply.text, "Couldn't turn on Front Porch.");
+    assert_eq!(
+        reply.text,
+        "Front Porch didn't respond. Try again in a moment."
+    );
     assert!(conversation.memory().last_action.is_empty());
 }
 
@@ -1637,6 +1635,8 @@ async fn everyday_requests_are_answered_without_the_model() {
         "it's too bright in the living room",
         "make the thermostat a bit warmer",
         "it's too cold in the hallway",
+        "is the t v on",
+        "never mind, turn off the kitchen light",
     ];
     let conversations: &[&[&str]] = &[
         &["is the porch light on", "turn it on"],
@@ -1662,6 +1662,7 @@ async fn everyday_requests_are_answered_without_the_model() {
         &["is the hallway light on", "a little darker"],
         &["set the thermostat to 21", "a bit cooler"],
         &["dim the hallway light", "and the living room"],
+        &["turn on the porch light", "never mind, turn it off"],
     ];
     let with_two_porches: &[&[&str]] = &[
         &["turn on the porch light", "the front one"],

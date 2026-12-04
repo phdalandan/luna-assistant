@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { MicToggle } from "./components/MicToggle";
 import { AssistantView } from "./views/AssistantView";
 import { SettingsView } from "./views/SettingsView";
+import { useMoreBelow } from "./lib/scrollbars";
 
 type View = "assistant" | "settings";
 
@@ -12,6 +13,8 @@ const VIEWS: { id: View; label: string }[] = [
 
 export function App() {
   const [view, setView] = useState<View>("assistant");
+  const content = useRef<HTMLElement>(null);
+  useMoreBelow(content);
 
   return (
     <div className="app">
@@ -31,7 +34,7 @@ export function App() {
         </div>
         <MicToggle />
       </nav>
-      <main className="content">
+      <main className="content" ref={content}>
         {view === "assistant" ? <AssistantView /> : <SettingsView />}
       </main>
     </div>

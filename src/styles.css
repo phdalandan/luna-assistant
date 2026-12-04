@@ -168,8 +168,14 @@ button {
 
 .content {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+/* Fades the bottom edge so sections below the window are visibly there. */
+.content.more-below {
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 48px), transparent);
 }
 
 .assistant {

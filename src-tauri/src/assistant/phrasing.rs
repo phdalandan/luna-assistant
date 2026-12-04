@@ -6,8 +6,22 @@ use super::route::Asked;
 use crate::actions::{Action, ExecutionReport};
 use crate::home_assistant::model::Entity;
 
-const ACKNOWLEDGEMENTS: &[&str] = &["Done.", "You got it.", "All set."];
-const THANKS: &[&str] = &["You're welcome.", "Anytime.", "No problem."];
+const ACKNOWLEDGEMENTS: &[&str] = &[
+    "Done.",
+    "You got it.",
+    "All set.",
+    "Sure thing.",
+    "There you go.",
+    "Got it.",
+    "Okay, done.",
+];
+const THANKS: &[&str] = &[
+    "You're welcome.",
+    "Anytime.",
+    "No problem.",
+    "Happy to help.",
+    "Of course.",
+];
 const UNDONE: &[&str] = &["Changed it back.", "Reverted."];
 /// Above this many devices, a reply gives a count rather than names.
 const MAX_NAMED: usize = 3;
@@ -47,7 +61,7 @@ pub fn result_lines(report: &ExecutionReport, variant: usize) -> Vec<String> {
             let count = report.outcomes.len();
             vec![format!(
                 "{} All {count} devices are {state}.",
-                pick(&ACKNOWLEDGEMENTS[..2], variant)
+                pick(ACKNOWLEDGEMENTS, variant)
             )]
         }
         _ => report.summary(),
@@ -71,6 +85,8 @@ fn brief(report: &ExecutionReport, variant: usize) -> String {
             let options = [
                 format!("{change} to {percent}%."),
                 format!("You got it, {percent}%."),
+                format!("Okay, {percent}%."),
+                format!("Sure, {percent}%."),
             ];
             options[variant % options.len()].clone()
         }
@@ -78,16 +94,14 @@ fn brief(report: &ExecutionReport, variant: usize) -> String {
             let options = [
                 format!("Set to {value}\u{b0}."),
                 format!("You got it, {value}\u{b0}."),
+                format!("Okay, {value}\u{b0}."),
+                format!("Sure, {value}\u{b0}."),
             ];
             options[variant % options.len()].clone()
         }
         (action, _) => {
-            let options = [
-                ACKNOWLEDGEMENTS[0],
-                ACKNOWLEDGEMENTS[1],
-                past_tense(action),
-                ACKNOWLEDGEMENTS[2],
-            ];
+            let mut options = ACKNOWLEDGEMENTS.to_vec();
+            options.insert(2, past_tense(action));
             pick(&options, variant).to_owned()
         }
     }
@@ -280,11 +294,23 @@ mod tests {
     #[test]
     fn acknowledgements_rotate_without_repeating_back_to_back() {
         let done = report(Action::TurnOff, None, &[Outcome::Done]);
-        let replies: Vec<String> = (0..4)
+        let replies: Vec<String> = (0..8)
             .map(|variant| acknowledge(std::slice::from_ref(&done), true, variant))
             .collect();
-        assert_eq!(replies, ["Done.", "You got it.", "Turned off.", "All set."]);
-        assert_eq!(acknowledge(&[done], true, 4), "Done.");
+        assert_eq!(
+            replies,
+            [
+                "Done.",
+                "You got it.",
+                "Turned off.",
+                "All set.",
+                "Sure thing.",
+                "There you go.",
+                "Got it.",
+                "Okay, done."
+            ]
+        );
+        assert_eq!(acknowledge(&[done], true, 8), "Done.");
     }
 
     #[test]
@@ -317,10 +343,13 @@ mod tests {
         );
         assert_eq!(
             acknowledge(&[mixed], true, 0),
-            "4 devices are off. Couldn't turn off Light 1."
+            "4 devices are off. Light 1 didn't respond. Try again in a moment."
         );
         let failed = report(Action::TurnOn, None, &[Outcome::Failed]);
-        assert_eq!(acknowledge(&[failed], true, 0), "Couldn't turn on Light 0.");
+        assert_eq!(
+            acknowledge(&[failed], true, 0),
+            "Light 0 didn't respond. Try again in a moment."
+        );
     }
 
     #[test]

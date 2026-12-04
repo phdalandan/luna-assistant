@@ -201,7 +201,10 @@ impl ExecutionReport {
         }
         let failed = names(Outcome::Failed);
         if !failed.is_empty() {
-            lines.push(format!("Couldn't {} {}.", verb(self.action), list(&failed)));
+            lines.push(format!(
+                "{} didn't respond. Try again in a moment.",
+                capitalize(&list(&failed))
+            ));
         }
         if !self.left_out.is_empty() {
             let left_out: Vec<&str> = self.left_out.iter().map(String::as_str).collect();
@@ -455,7 +458,7 @@ mod tests {
             report.summary(),
             [
                 "Kitchen and living room lamp are off.",
-                "Couldn't turn off tv plug."
+                "Tv plug didn't respond. Try again in a moment."
             ]
         );
         assert!(report.for_model().contains("tv plug: failed"));

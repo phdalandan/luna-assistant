@@ -332,6 +332,7 @@ impl Listener {
 
     /// Transcribes the finished utterance and acts on it.
     fn process(&mut self) {
+        let ended = Instant::now();
         self.accepting.store(false, Ordering::Relaxed);
         self.report(VoiceState::Processing);
         let follow_up = self.conversation.is_follow_up();
@@ -342,7 +343,17 @@ impl Listener {
         let text = match &mut active.recognizer {
             _ if audio.is_empty() => Ok(String::new()),
             Recognizer::Local(local) => match local.transcriber() {
-                Ok(transcriber) => transcriber.transcribe(&audio).map_err(|_| None),
+                Ok(transcriber) => {
+                    let started = Instant::now();
+                    let text = transcriber.transcribe(&audio).map_err(|_| None);
+                    log::info!(
+                        "transcribed {:.1} s of audio in {} ms, {} ms after speech ended",
+                        audio.len() as f32 / SAMPLE_RATE as f32,
+                        started.elapsed().as_millis(),
+                        ended.elapsed().as_millis()
+                    );
+                    text
+                }
                 Err(error) => {
                     self.host.stopped(error);
                     self.stopping = true;

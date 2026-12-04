@@ -7,6 +7,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
+use std::time::Instant;
 
 use sherpa_onnx::LinearResampler;
 
@@ -34,6 +35,8 @@ struct Playing {
     generated: bool,
     /// The helper exited, so nothing more will be spoken.
     failed: bool,
+    /// When the current reply was requested, until its first audio arrives.
+    requested: Option<Instant>,
 }
 
 struct Shared {
@@ -136,6 +139,7 @@ impl Speaker {
             }
             *playing = Playing {
                 current: Some(self.next),
+                requested: Some(Instant::now()),
                 ..Playing::default()
             };
         }
@@ -237,6 +241,12 @@ fn read_replies(mut stdout: ChildStdout, shared: &Shared, output_rate: u32) {
         }
         let mut playing = shared.playing();
         if playing.current == Some(id) {
+            if let Some(requested) = playing.requested.take() {
+                log::info!(
+                    "reply audio ready in {} ms",
+                    requested.elapsed().as_millis()
+                );
+            }
             playing.queue.extend(samples);
             playing.generated |= count == 0 || count == FAILED;
         }

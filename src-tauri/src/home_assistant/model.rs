@@ -20,27 +20,59 @@ pub struct AreaEntry {
     pub floor_id: Option<String>,
 }
 
+/// Integrations report descriptive fields loosely (a firmware of `32`), so they are read as text
+/// whatever their JSON type, and one odd device never stops the registry from loading.
 #[derive(Debug, Clone, Deserialize)]
 pub struct DeviceEntry {
     pub id: String,
     pub area_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub name_by_user: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub manufacturer: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub model: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub sw_version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_text")]
     pub hw_version: Option<String>,
     /// Such as `("mac", "e8:48:b8:d6:c4:f0")`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "loose_pairs")]
     pub connections: Vec<(String, String)>,
     #[serde(default)]
     pub via_device_id: Option<String>,
+}
+
+fn text_of(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        Value::Bool(flag) => Some(flag.to_string()),
+        _ => None,
+    }
+}
+
+fn loose_text<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    Ok(text_of(&Value::deserialize(deserializer)?))
+}
+
+fn loose_pairs<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<(String, String)>, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    Ok(value
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|pair| match pair.as_array()?.as_slice() {
+            [kind, value] => Some((text_of(kind)?, text_of(value)?)),
+            _ => None,
+        })
+        .collect())
 }
 
 impl DeviceEntry {
@@ -528,7 +560,7 @@ mod tests {
     use serde_json::json;
 
     use super::fixtures::{home, state};
-    use super::{AreaEntry, EntityEntry, Registries};
+    use super::{AreaEntry, DeviceEntry, EntityEntry, Registries};
 
     #[test]
     fn entity_area_falls_back_to_device_area() {
@@ -546,6 +578,30 @@ mod tests {
         let child_lock = home.entity("switch.kitchen_child_lock").unwrap();
         assert!(child_lock.configuration && !child_lock.hidden && child_lock.internal());
         assert!(!home.entity("switch.tv_plug").unwrap().internal());
+    }
+
+    #[test]
+    fn devices_with_numbers_or_odd_values_still_load() {
+        let device: DeviceEntry = serde_json::from_value(json!({
+            "id": "plug",
+            "area_id": null,
+            "name": "Plug",
+            "sw_version": 32,
+            "hw_version": null,
+            "model": ["unexpected"],
+            "connections": [["mac", "aa:bb"], ["zigbee", 4], ["broken"]],
+        }))
+        .unwrap();
+        assert_eq!(device.sw_version.as_deref(), Some("32"));
+        assert_eq!(device.hw_version, None);
+        assert_eq!(device.model, None);
+        assert_eq!(
+            device.connections,
+            [
+                ("mac".into(), "aa:bb".into()),
+                ("zigbee".into(), "4".into())
+            ]
+        );
     }
 
     #[test]
