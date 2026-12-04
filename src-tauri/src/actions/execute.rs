@@ -139,7 +139,7 @@ fn check(action: Action, value: Option<f64>, before: &Entity, now: &Entity) -> C
         Action::Lock => state == "locked",
         Action::Unlock => matches!(state, "unlocked" | "open"),
         Action::Activate => match now.domain() {
-            "script" => {
+            "script" | "automation" => {
                 now.attributes.get("last_triggered") != before.attributes.get("last_triggered")
             }
             _ => now.state != before.state,
@@ -334,6 +334,10 @@ mod tests {
     }
 
     impl HomeApi for FakeHomeAssistant<'_> {
+        async fn query(&self, _: &crate::home_assistant::Query) -> Result<Value, HaError> {
+            Err(HaError::NotConnected)
+        }
+
         async fn call_service(&self, call: &ServiceCall) -> Result<(), HaError> {
             self.calls.lock().unwrap().push(call.clone());
             if self.failing_services.contains(&call.domain) {

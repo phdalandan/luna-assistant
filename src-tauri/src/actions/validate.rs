@@ -141,16 +141,19 @@ pub fn plan(home: &Home, request: &ControlRequest) -> Result<Plan, ValidationErr
     })
 }
 
-/// Locks, alarms, and doors are only acted on when named directly.
+/// Locks, alarms, doors, and automations are only acted on when named directly.
 pub fn is_protected(entity: &Entity) -> bool {
     match entity.domain() {
-        "lock" | "alarm_control_panel" => true,
+        "lock" | "alarm_control_panel" | "automation" => true,
         "cover" => matches!(entity.device_class(), Some("garage" | "door" | "gate")),
         _ => false,
     }
 }
 
 fn needs_confirmation(entity: &Entity, action: Action) -> bool {
+    if entity.domain() == "automation" {
+        return true;
+    }
     match action {
         Action::Unlock => true,
         Action::Open => is_protected(entity),
@@ -164,7 +167,8 @@ pub fn supports_domain(action: Action, domain: &str) -> bool {
 }
 
 fn service_for(action: Action, domain: &str) -> Option<(&'static str, &'static str)> {
-    const ON_OFF: [&str; 6] = [
+    const ON_OFF: [&str; 7] = [
+        "automation",
         "light",
         "switch",
         "fan",
@@ -184,6 +188,7 @@ fn service_for(action: Action, domain: &str) -> Option<(&'static str, &'static s
         (Action::Unlock, "lock") => Some(("lock", "unlock")),
         (Action::Activate, "scene") => Some(("scene", "turn_on")),
         (Action::Activate, "script") => Some(("script", "turn_on")),
+        (Action::Activate, "automation") => Some(("automation", "trigger")),
         _ => None,
     }
 }

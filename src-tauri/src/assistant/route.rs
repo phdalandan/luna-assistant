@@ -25,6 +25,12 @@ pub enum Intent {
     FollowUp {
         subject: Subject,
     },
+    /// "Make it brighter", "a bit warmer", "it's too bright in the kitchen": a step up or down.
+    Adjust {
+        setting: Setting,
+        up: bool,
+        subject: Subject,
+    },
     /// A brightness or temperature. Without a stated kind, the device decides which.
     Set {
         kind: Option<Setting>,
@@ -284,6 +290,9 @@ fn parse_sentence(sentence: &str) -> Option<Intent> {
         return Some(Intent::Thanks);
     }
     let has_number = words.iter().any(|word| word.parse::<f64>().is_ok());
+    if !has_number && let Some(intent) = adjustment(&words) {
+        return Some(intent);
+    }
     if !has_number
         && words.iter().any(|word| TEMPERATURE_WORDS.contains(word))
         && !words
@@ -447,6 +456,64 @@ fn setting(words: &[&str]) -> Option<Intent> {
     })
 }
 
+/// Words that carry no subject in a relative change, such as "make it a bit brighter".
+const ADJUST_FILLER: &[&str] = &[
+    "make", "it's", "its", "is", "a", "bit", "little", "lot", "more", "much", "too", "way",
+    "getting",
+];
+
+/// "Make it brighter", "dim the porch light", "a bit warmer", "it's too bright in the kitchen".
+fn adjustment(words: &[&str]) -> Option<Intent> {
+    let change = |word: &str| match word {
+        "brighter" | "brighten" => Some((Setting::Brightness, true)),
+        "dimmer" | "darker" => Some((Setting::Brightness, false)),
+        "warmer" | "hotter" => Some((Setting::Temperature, true)),
+        "cooler" | "colder" => Some((Setting::Temperature, false)),
+        _ => None,
+    };
+    // "Too bright" asks for the opposite of what it names.
+    let too = |word: &str| match word {
+        "bright" => Some((Setting::Brightness, false)),
+        "dark" => Some((Setting::Brightness, true)),
+        "warm" | "hot" => Some((Setting::Temperature, false)),
+        "cold" | "cool" => Some((Setting::Temperature, true)),
+        _ => None,
+    };
+    let found = words.iter().enumerate().find_map(|(index, word)| {
+        change(word)
+            .or_else(|| {
+                (index > 0 && words[index - 1] == "too")
+                    .then(|| too(word))
+                    .flatten()
+            })
+            .map(|change| (index, change))
+    });
+    let (index, (setting, up)) = match (found, words) {
+        (Some(found), _) => found,
+        (None, ["dim", ..]) => (0, (Setting::Brightness, false)),
+        (None, _) => return None,
+    };
+    let rest: Vec<&str> = words
+        .iter()
+        .enumerate()
+        .filter(|(position, word)| *position != index && !ADJUST_FILLER.contains(word))
+        .map(|(_, word)| *word)
+        .collect();
+    if rest.iter().any(|word| ACTION_VERBS.contains(word)) {
+        return None;
+    }
+    let subject = if rest.is_empty() {
+        Subject::Pronoun
+    } else {
+        subject(&rest)?
+    };
+    Some(Intent::Adjust {
+        setting,
+        up,
+        subject,
+    })
+}
+
 fn control(action: Action, rest: &[&str]) -> Option<Intent> {
     Some(Intent::Control {
         action,
@@ -535,6 +602,10 @@ pub fn domains(intent: &Intent) -> Vec<&'static str> {
             Asked::Locking(_) => vec!["lock"],
             Asked::Status => STATUS_DOMAINS.to_vec(),
             Asked::Temperature => TEMPERATURE_DOMAINS.to_vec(),
+        },
+        Intent::Adjust { setting, .. } => match setting {
+            Setting::Brightness => vec!["light"],
+            Setting::Temperature => vec!["climate"],
         },
         Intent::Set { kind, .. } => match kind {
             Some(Setting::Brightness) => vec!["light"],
@@ -1092,14 +1163,13 @@ mod tests {
     #[test]
     fn complex_requests_go_to_the_model() {
         for request in [
-            "It's too bright in the living room.",
             "I'm heading to bed.",
             "Turn off everything downstairs except the hallway light.",
             "Turn off all the lights",
             "Turn on the kitchen and hallway lights",
             "What time does the kitchen light turn off?",
             "Who wrote Hamlet?",
-            "Make it brighter",
+            "Turn the porch light brighter and the kitchen off",
         ] {
             assert_eq!(parse(request), None, "{request}");
         }

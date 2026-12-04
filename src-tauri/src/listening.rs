@@ -85,6 +85,14 @@ impl Host for VoiceHost {
         )
     }
 
+    /// Loads the local model while the user is still speaking. It unloads again when idle.
+    fn woke(&self) {
+        let app = self.app.clone();
+        tauri::async_runtime::spawn(async move {
+            crate::commands::prepare(&app.state::<AppState>()).await;
+        });
+    }
+
     fn cancel(&self) {
         self.app.state::<AppState>().cancel_request();
     }

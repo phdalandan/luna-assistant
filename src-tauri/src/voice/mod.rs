@@ -76,6 +76,8 @@ pub trait Host: Send + Sync + 'static {
     fn vocabulary(&self) -> String;
     /// Transcribes 16 kHz audio with the cloud provider, when the user chose cloud recognition.
     fn transcribe(&self, samples: &[f32]) -> Result<String, TranscriptionFailed>;
+    /// The wake word was heard, so a request is likely to follow.
+    fn woke(&self);
     /// Cancels a request in progress, if any.
     fn cancel(&self);
     /// How loud the microphone is, from 0 to 1, a few times a second while listening.

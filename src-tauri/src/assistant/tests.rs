@@ -7,7 +7,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 use super::*;
 use crate::home_assistant::model::fixtures::{large_home, state};
 use crate::home_assistant::model::{Home as HomeModel, StateEntry};
-use crate::home_assistant::{HaError, ServiceCall};
+use crate::home_assistant::{HaError, Query, ServiceCall};
 use crate::inference::{DEFAULT_TIMEOUT, Endpoints};
 use crate::models::{CloudProvider, catalog};
 
@@ -18,9 +18,28 @@ struct FakeHomeAssistant<'a> {
     fail: bool,
     /// States Home Assistant reports on a fresh read, when they differ from the cache.
     actual: Mutex<Vec<StateEntry>>,
+    /// Answers to read-only queries. A logbook answer fits any start time.
+    answers: Mutex<Vec<(Query, Value)>>,
 }
 
 impl HomeApi for FakeHomeAssistant<'_> {
+    async fn query(&self, query: &Query) -> Result<Value, HaError> {
+        let same = |known: &Query| match (known, query) {
+            (Query::Logbook { entity_ids: a, .. }, Query::Logbook { entity_ids: b, .. }) => a == b,
+            _ => known == query,
+        };
+        self.answers
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|(known, _)| same(known))
+            .map(|(_, answer)| answer.clone())
+            .ok_or(HaError::Request {
+                code: "unauthorized".into(),
+                message: "Unauthorized".into(),
+            })
+    }
+
     async fn call_service(&self, call: &ServiceCall) -> Result<(), HaError> {
         self.calls.lock().unwrap().push(call.clone());
         if self.fail {
@@ -178,6 +197,7 @@ impl Conversation {
             calls: Mutex::default(),
             fail: false,
             actual: Mutex::default(),
+            answers: Mutex::default(),
         }
     }
 
@@ -603,7 +623,7 @@ async fn the_out_of_scope_reply_is_never_used_after_a_tool_call() {
             "control",
             json!({"action": "set_brightness", "target": {"entities": ["light.made_up"]}, "value": 50}),
         ),
-        text("I can only help with your home."),
+        text(OUT_OF_SCOPE),
     ]);
     let reply = conversation.ask(&model, "dim the thing over there").await;
     assert_eq!(
@@ -637,7 +657,7 @@ async fn model_requests_include_the_conversation_context() {
         "control",
         json!({"action": "set_brightness", "target": {"entities": ["light.front_porch"]}, "value": 80}),
     )]);
-    let reply = conversation.ask(&model, "Make it brighter").await;
+    let reply = conversation.ask(&model, "Set it to something cozy").await;
     assert_eq!(reply.text, "Front Porch is at 80%.");
     let sent = model.received.lock().unwrap()[0].clone();
     let user = &sent.last().unwrap().content;
@@ -646,23 +666,19 @@ async fn model_requests_include_the_conversation_context() {
     assert!(
         user.contains("States before the last action:\n- Front Porch [light.front_porch]: off")
     );
-    assert!(user.ends_with("Request: Make it brighter"));
+    assert!(user.ends_with("Request: Set it to something cozy"));
 }
 
 #[tokio::test]
 async fn the_shared_prompt_prefix_does_not_change_between_requests() {
     let conversation = Conversation::new();
-    let first = ScriptedModel::new(vec![text("I can only help with your home.")]);
+    let first = ScriptedModel::new(vec![text(OUT_OF_SCOPE)]);
     let second = ScriptedModel::new(vec![text("Which room?")]);
     conversation.ask(&first, "Who wrote Hamlet?").await;
     conversation.ask(&second, "It's too bright").await;
     let system = |model: &ScriptedModel| model.received.lock().unwrap()[0][0].clone();
     assert_eq!(system(&first), system(&second));
-    assert!(
-        system(&first)
-            .content
-            .contains("I can only help with your home.")
-    );
+    assert!(system(&first).content.contains(OUT_OF_SCOPE));
     assert!(!system(&first).content.contains("Possibly relevant"));
 }
 
@@ -729,6 +745,7 @@ async fn disconnected_home_assistant_is_reported() {
         calls: Mutex::default(),
         fail: false,
         actual: Mutex::default(),
+        answers: Mutex::default(),
     };
     let home = Home {
         cache: &cache,
@@ -756,6 +773,7 @@ async fn inference_errors_are_returned() {
         calls: Mutex::default(),
         fail: false,
         actual: Mutex::default(),
+        answers: Mutex::default(),
     };
     let home = Home {
         cache: &cache,
@@ -782,6 +800,7 @@ async fn cancelled_requests_stop_before_the_model_answers() {
         calls: Mutex::default(),
         fail: false,
         actual: Mutex::default(),
+        answers: Mutex::default(),
     };
     let home = Home {
         cache: &cache,
@@ -813,33 +832,56 @@ fn history_never_includes_result_lines() {
 #[test]
 fn model_replies_drop_narration_and_keep_two_sentences() {
     assert_eq!(
-        final_text(
+        answer(
             "The request is cut off and doesn't clearly ask about the home. I'll ask for \
-             clarification. Could you finish your question? I'm not sure what you're asking about.",
-            &[]
-        ),
+             clarification. Could you finish your question? I'm not sure what you're asking about."
+        )
+        .unwrap(),
         "Could you finish your question? I'm not sure what you're asking about."
     );
     assert_eq!(
-        final_text(
-            "Yep, the 2.4G is on. The 5G is off. The 6G is unavailable.",
-            &[]
-        ),
+        answer("Yep, the 2.4G is on. The 5G is off. The 6G is unavailable.").unwrap(),
         "Yep, the 2.4G is on. The 5G is off."
     );
-    assert_eq!(final_text("It's 26.5° inside", &[]), "It's 26.5° inside");
+    assert_eq!(answer("It's 26.5° inside").unwrap(), "It's 26.5° inside");
 }
 
 #[test]
-fn final_text_removes_reasoning_and_em_dashes() {
+fn answers_remove_reasoning_and_em_dashes() {
     assert_eq!(
-        final_text("<think>hmm</think> It's 20° \u{2014} warm.", &[]),
+        answer("<think>hmm</think> It's 20° \u{2014} warm.").unwrap(),
         "It's 20°, warm."
     );
-    assert_eq!(
-        final_text("", &["Kitchen is off.".into()]),
-        "Kitchen is off."
-    );
+    assert_eq!(answer("I'll turn off the lights."), None);
+    assert_eq!(answer(""), None);
+}
+
+#[tokio::test]
+async fn announcements_beside_verified_results_are_replaced_by_the_results() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "get_states",
+            json!({"target": {"entities": ["light.hallway"]}}),
+        ),
+        tool_call(
+            "control",
+            json!({"action": "activate", "target": {"entities": ["scene.movie_night"]}}),
+        ),
+        text("I'll turn off the lights and start movie night."),
+    ]);
+    let reply = conversation.ask(&model, "I'm heading to bed").await;
+    assert!(!reply.text.contains("I'll"), "{}", reply.text);
+}
+
+#[tokio::test]
+async fn brightening_a_light_at_full_brightness_changes_nothing() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::unused();
+    let reply = conversation
+        .ask(&model, "Make the living room lamp brighter")
+        .await;
+    assert_eq!(reply.text, "It's already as bright as it goes.");
 }
 
 #[tokio::test]
@@ -889,7 +931,7 @@ async fn weather_comes_from_the_home_s_weather_entity() {
 fn instructions_keep_every_answer_grounded_in_the_home() {
     for rule in [
         "Answer only from this home's data",
-        "call get_states before answering",
+        "Call get_states only for devices that are not listed",
         "Never offer to look something up",
         "Never mention the request context",
     ] {
@@ -970,7 +1012,7 @@ async fn cloud_tool_calls_are_validated_and_executed_locally() {
         .iter()
         .map(|tool| tool["name"].clone())
         .collect();
-    assert_eq!(tools, ["get_states", "control"]);
+    assert_eq!(tools, ["get_states", "control", "get_details"]);
     assert!(!body.to_string().contains("test-key"));
 }
 
@@ -1231,31 +1273,33 @@ async fn accuracy_with_real_model() {
     engine.unload().await;
 }
 
-/// Real model benchmark: `LUNA_TEST_MODEL=/path/Qwen3-8B-Q4_K_M.gguf cargo test benchmark -- --ignored --nocapture`.
+/// Requests both benchmarks replay as one conversation.
+const BENCHMARK_REQUESTS: &[&str] = &[
+    "Turn on the porch light.",
+    "Revert that.",
+    "Are you sure?",
+    "Turn off the kitchen lights.",
+    "Is the garage open?",
+    "What time is it?",
+    "Turn on the porch light.",
+    "Make it brighter.",
+    "It's too bright in the living room.",
+    "Turn off everything downstairs except the hallway light.",
+    "I'm heading to bed.",
+    "Which lights are on?",
+    "What's the temperature in the bedroom?",
+    "Is the hallway light on?",
+    "Hi Luna, how are you?",
+    "Who wrote Hamlet?",
+];
+
+/// Real model benchmark: `LUNA_TEST_MODEL=/path/Qwen3-8B-Q4_K_M.gguf cargo test benchmark_with_real -- --ignored --nocapture`.
 #[tokio::test]
 #[ignore]
 async fn benchmark_with_real_model() {
-    let path = std::path::PathBuf::from(std::env::var("LUNA_TEST_MODEL").unwrap());
-    let runtime = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "binaries/llama-server-{}{}",
-        env!("LUNA_TARGET_TRIPLE"),
-        std::env::consts::EXE_SUFFIX
-    ));
-    let engine = Engine::new(
-        runtime,
-        std::env::temp_dir().join("luna-benchmark.pid"),
-        std::env::temp_dir().join("luna-benchmark-cache"),
-    );
-    let qwen = crate::models::catalog::find("qwen3-8b").unwrap();
-    let spec = ModelSpec {
-        id: qwen.id.clone(),
-        path,
-        context_length: 4096,
-        chat: qwen.chat.clone(),
-    };
+    let (engine, spec) = real_engine();
     let conversation = Conversation::new();
     let api = conversation.api();
-
     let started = Instant::now();
     let home = Home {
         cache: &conversation.cache,
@@ -1268,31 +1312,39 @@ async fn benchmark_with_real_model() {
         started.elapsed().as_millis(),
         warm
     );
-
     let model = PrintingChat(Provider::Local {
         engine: &engine,
         spec: spec.clone(),
     });
+    benchmark(&model, &conversation, &api).await;
+    engine.unload().await;
+}
+
+/// The same benchmark with the saved OpenAI key and the test home, never the user's home:
+/// `cargo test benchmark_with_cloud -- --ignored --nocapture`.
+#[tokio::test]
+#[ignore]
+async fn benchmark_with_cloud_model() {
+    let key = crate::credentials::load_api_key(CloudProvider::OpenAi)
+        .unwrap()
+        .expect("no OpenAI key saved");
+    let model_id = std::env::var("LUNA_TEST_CLOUD_MODEL").unwrap_or_else(|_| "gpt-6-luna".into());
+    let client = CloudClient::new(Endpoints::default(), DEFAULT_TIMEOUT).unwrap();
+    let model = PrintingChat(Provider::Cloud {
+        client: &client,
+        model: catalog::cloud_model(CloudProvider::OpenAi, &model_id).unwrap(),
+        key,
+    });
+    let conversation = Conversation::new();
+    let api = conversation.api();
+    benchmark(&model, &conversation, &api).await;
+}
+
+async fn benchmark(model: &impl Chat, conversation: &Conversation, api: &FakeHomeAssistant<'_>) {
     let mut history: Vec<Interaction> = Vec::new();
-    for request in [
-        "Turn on the porch light.",
-        "Revert that.",
-        "Are you sure?",
-        "Turn off the kitchen lights.",
-        "Is the garage open?",
-        "What time is it?",
-        "Turn on the porch light.",
-        "Make it brighter.",
-        "It's too bright in the living room.",
-        "Turn off everything downstairs except the hallway light.",
-        "I'm heading to bed.",
-        "Who wrote Hamlet?",
-    ] {
+    for request in BENCHMARK_REQUESTS {
         cool_down().await;
-        let result = conversation
-            .ask_after(&model, &api, &history, request)
-            .await;
-        match result {
+        match conversation.ask_after(model, api, &history, request).await {
             Ok(reply) => {
                 println!(
                     "{:>6} ms {:?} | {request} -> {} {:?}{}\n         {}",
@@ -1310,7 +1362,7 @@ async fn benchmark_with_real_model() {
                 history.push(Interaction {
                     id: history.len() as i64,
                     created_at: now_millis(),
-                    request: request.into(),
+                    request: (*request).into(),
                     response: reply.text,
                     results: reply.results,
                     awaiting_confirmation: !reply.confirmation.is_empty(),
@@ -1332,7 +1384,6 @@ async fn benchmark_with_real_model() {
         })
         .collect();
     println!("service calls:\n  {}", called.join("\n  "));
-    engine.unload().await;
 }
 
 /// Replays a user pushing back after a turn that left the AC off:
@@ -1581,6 +1632,11 @@ async fn everyday_requests_are_answered_without_the_model() {
         "unlock the front door",
         "thanks",
         "thank you luna",
+        "make the hallway light brighter",
+        "dim the hallway light",
+        "it's too bright in the living room",
+        "make the thermostat a bit warmer",
+        "it's too cold in the hallway",
     ];
     let conversations: &[&[&str]] = &[
         &["is the porch light on", "turn it on"],
@@ -1601,6 +1657,11 @@ async fn everyday_requests_are_answered_without_the_model() {
         &["set the thermostat to 21", "actually 22"],
         &["turn off the kitchen light", "and the hallway"],
         &["turn off the kitchen light", "the hallway too"],
+        &["is the hallway light on", "make it brighter"],
+        &["is the hallway light on", "dim it"],
+        &["is the hallway light on", "a little darker"],
+        &["set the thermostat to 21", "a bit cooler"],
+        &["dim the hallway light", "and the living room"],
     ];
     let with_two_porches: &[&[&str]] = &[
         &["turn on the porch light", "the front one"],
@@ -1642,6 +1703,244 @@ async fn everyday_requests_are_answered_without_the_model() {
         failures.is_empty(),
         "sent to the model:\n{}",
         failures.join("\n")
+    );
+}
+
+#[tokio::test]
+async fn relative_changes_step_from_each_device_level() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::unused();
+    let brightness = |id: &str| {
+        let home = conversation.cache.read();
+        let raw = home.entity(id).unwrap().attributes["brightness"]
+            .as_f64()
+            .unwrap();
+        (raw * 100.0 / 255.0).round()
+    };
+
+    conversation.ask(&model, "Is the hallway light on?").await;
+    conversation.ask(&model, "Make it brighter").await;
+    assert_eq!(brightness("light.hallway"), 75.0);
+
+    conversation
+        .ask(&model, "It's too bright in the living room")
+        .await;
+    assert_eq!(brightness("light.living_room_lamp"), 75.0);
+
+    conversation.ask(&model, "Make the thermostat warmer").await;
+    let target = conversation
+        .cache
+        .read()
+        .entity("climate.thermostat")
+        .unwrap()
+        .attributes["temperature"]
+        .as_f64();
+    assert_eq!(target, Some(21.0));
+}
+
+#[tokio::test]
+async fn dimming_a_light_that_is_off_is_left_to_the_model() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![text("It's already off.")]);
+    let reply = conversation.ask(&model, "Dim the bedroom light").await;
+    assert_eq!(reply.metrics.route, Route::Model);
+    assert_eq!(conversation.state("light.bedroom"), "off");
+}
+
+#[tokio::test]
+async fn an_announced_action_without_a_tool_call_is_never_reported() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![
+        text("I'll turn off the lights."),
+        text("I'll do that now."),
+        text("I’ll get right on it."),
+        text("Let me handle that."),
+    ]);
+    let reply = conversation.ask(&model, "I'm heading to bed").await;
+    assert_eq!(reply.text, NOT_DONE);
+    assert!(
+        model.received.lock().unwrap()[1]
+            .iter()
+            .any(|message| message.content == ACT_DONT_NARRATE)
+    );
+}
+
+#[tokio::test]
+async fn actions_are_reported_when_the_model_runs_out_of_steps() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "control",
+            json!({"action": "turn_off", "target": {"entities": ["light.hallway"]}}),
+        ),
+        tool_call("get_states", json!({"target": {"areas": ["kitchen"]}})),
+        tool_call("get_states", json!({"target": {"areas": ["kitchen"]}})),
+        tool_call("get_states", json!({"target": {"areas": ["kitchen"]}})),
+        tool_call("get_states", json!({"target": {"areas": ["kitchen"]}})),
+    ]);
+    let reply = conversation
+        .ask(&model, "Turn off the hallway and check the kitchen")
+        .await;
+    assert_eq!(conversation.state("light.hallway"), "off");
+    assert!(reply.text.contains("Hallway"), "{}", reply.text);
+}
+
+fn add_porch_automation(conversation: &Conversation) {
+    conversation.set(
+        "automation.porch_on_at_sunset",
+        "on",
+        json!({"friendly_name": "Porch on at sunset", "last_triggered": "2026-12-03T17:20:01.123456+00:00"}),
+    );
+}
+
+#[tokio::test]
+async fn automations_that_use_a_device_are_described_with_what_they_do() {
+    let conversation = Conversation::new();
+    add_porch_automation(&conversation);
+    let api = conversation.api();
+    api.answers.lock().unwrap().extend([
+        (
+            Query::Related {
+                entity_id: "light.front_porch".into(),
+            },
+            json!({"automation": ["automation.porch_on_at_sunset"], "area": ["front_porch"]}),
+        ),
+        (
+            Query::AutomationConfig {
+                entity_id: "automation.porch_on_at_sunset".into(),
+            },
+            json!({"config": {"id": "1", "alias": "Porch on at sunset", "triggers": [{"trigger": "sun", "event": "sunset"}], "actions": [{"action": "light.turn_on", "target": {"entity_id": "light.front_porch"}}]}}),
+        ),
+    ]);
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "get_details",
+            json!({"topic": "automations", "target": {"entities": ["light.front_porch"]}}),
+        ),
+        text("Yes, Porch on at sunset turns it on every evening."),
+    ]);
+    let reply = conversation
+        .ask_with(&model, &api, "Is there an automation for the porch light?")
+        .await;
+    assert_eq!(
+        reply.text,
+        "Yes, Porch on at sunset turns it on every evening."
+    );
+    let result = model.last_message().content;
+    assert!(
+        result.starts_with("- Porch on at sunset [automation.porch_on_at_sunset]: on, last ran "),
+        "{result}"
+    );
+    assert!(result.contains(r#""event":"sunset""#), "{result}");
+    assert!(!result.contains(r#""id""#), "{result}");
+}
+
+#[tokio::test]
+async fn details_home_assistant_refuses_are_explained() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "get_details",
+            json!({"topic": "automations", "target": {"entities": ["light.front_porch"]}}),
+        ),
+        text("I need an administrator token to see automations."),
+    ]);
+    conversation
+        .ask(&model, "Is there an automation for the porch light?")
+        .await;
+    assert!(
+        model
+            .last_message()
+            .content
+            .contains("administrator access token")
+    );
+}
+
+#[tokio::test]
+async fn device_details_come_from_the_device_registry() {
+    let conversation = Conversation::new();
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "get_details",
+            json!({"topic": "device", "target": {"entities": ["light.living_room_lamp"]}}),
+        ),
+        text("It's a TP-Link L530 on firmware 1.3.1."),
+    ]);
+    conversation
+        .ask(&model, "What firmware is the lamp on?")
+        .await;
+    let result = model.last_message().content;
+    assert!(
+        result.contains("- Device Living Room Lamp: TP-Link L530 Series, firmware 1.3.1, hardware 1.0, in Living Room, MAC e8:48:b8:00:00:01"),
+        "{result}"
+    );
+    assert!(result.contains("[light.living_room_lamp]"), "{result}");
+}
+
+#[tokio::test]
+async fn recent_activity_says_what_caused_each_change() {
+    let conversation = Conversation::new();
+    let api = conversation.api();
+    let three_hours_ago = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64()
+        - 3.0 * 3600.0;
+    api.answers.lock().unwrap().push((
+        Query::Logbook {
+            entity_ids: vec!["light.front_porch".into()],
+            start_time: String::new(),
+        },
+        json!([{"when": three_hours_ago, "entity_id": "light.front_porch", "name": "Front Porch", "state": "off",
+            "context_entity_id": "automation.lights_off_at_sunrise", "context_entity_id_name": "Lights off at sunrise"}]),
+    ));
+    let model = ScriptedModel::new(vec![
+        tool_call(
+            "get_details",
+            json!({"topic": "activity", "target": {"entities": ["light.front_porch"]}}),
+        ),
+        text("Lights off at sunrise turned it off about 3 hours ago."),
+    ]);
+    conversation
+        .ask_with(&model, &api, "Why did the porch light turn off?")
+        .await;
+    let result = model.last_message().content;
+    assert!(
+        result.contains("- Front Porch: off, 3 h ago (by automation Lights off at sunrise)"),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn changing_an_automation_always_asks_first() {
+    let conversation = Conversation::new();
+    add_porch_automation(&conversation);
+    let api = conversation.api();
+    let model = ScriptedModel::new(vec![tool_call(
+        "control",
+        json!({"action": "turn_off", "target": {"entities": ["automation.porch_on_at_sunset"]}}),
+    )]);
+    let reply = conversation
+        .ask_with(&model, &api, "Turn off the porch automation")
+        .await;
+    assert_eq!(reply.confirmation.len(), 1);
+    assert_eq!(reply.text, "Turn off Porch on at sunset?");
+    assert!(api.calls.lock().unwrap().is_empty());
+    assert_eq!(conversation.state("automation.porch_on_at_sunset"), "on");
+}
+
+#[tokio::test]
+async fn broad_requests_never_change_automations() {
+    let conversation = Conversation::new();
+    add_porch_automation(&conversation);
+    let request: ControlRequest =
+        serde_json::from_value(json!({"action": "turn_off", "target": {"everywhere": true}}))
+            .unwrap();
+    let plan = actions::plan(&conversation.cache.read(), &request).unwrap();
+    assert!(
+        plan.entities
+            .iter()
+            .all(|entity| entity.id != "automation.porch_on_at_sunset")
     );
 }
 

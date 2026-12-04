@@ -5,9 +5,11 @@ use crate::inference::FunctionCall;
 
 pub const GET_STATES: &str = "get_states";
 pub const CONTROL: &str = "control";
+pub const GET_DETAILS: &str = "get_details";
 
 /// Device types the model can read. Control only offers the ones it can change.
-const READABLE_DOMAINS: [&str; 15] = [
+const READABLE_DOMAINS: [&str; 16] = [
+    "automation",
     "light",
     "switch",
     "fan",
@@ -24,12 +26,29 @@ const READABLE_DOMAINS: [&str; 15] = [
     "person",
     "weather",
 ];
-const CONTROLLABLE_DOMAINS: usize = 10;
+const CONTROLLABLE_DOMAINS: usize = 11;
 
 #[derive(Debug, PartialEq)]
 pub enum ToolRequest {
     GetStates(Target),
     Control(ControlRequest),
+    GetDetails { topic: Topic, target: Target },
+}
+
+/// What `get_details` reads about the target, beyond its state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Topic {
+    /// Automations, scripts, and scenes that use the target, with what they do.
+    Automations,
+    /// Maker, model, firmware, integration, and the device's other entities.
+    Device,
+    /// What changed recently and what caused it.
+    Activity,
+}
+
+impl Topic {
+    const ALL: [&str; 3] = ["automations", "device", "activity"];
 }
 
 /// The only tools offered to the model. Both are interpreted and validated in Rust.
@@ -61,6 +80,21 @@ pub fn definitions() -> Value {
                         "value": {"type": "number", "description": "Brightness percentage or target temperature."}
                     },
                     "required": ["action", "target"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": GET_DETAILS,
+                "description": "Read automations, scripts, and scenes that use the target and what they do; device details such as model and firmware; or recent activity and what caused it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "topic": {"type": "string", "enum": Topic::ALL},
+                        "target": target_schema(&READABLE_DOMAINS)
+                    },
+                    "required": ["topic", "target"]
                 }
             }
         }
@@ -100,8 +134,22 @@ pub fn parse(call: &FunctionCall) -> Result<ToolRequest, String> {
         CONTROL => serde_json::from_value(arguments)
             .map(ToolRequest::Control)
             .map_err(|error| format!("Invalid arguments: {error}")),
+        GET_DETAILS => {
+            #[derive(serde::Deserialize)]
+            #[serde(deny_unknown_fields)]
+            struct Arguments {
+                topic: Topic,
+                target: Target,
+            }
+            serde_json::from_value::<Arguments>(arguments)
+                .map(|arguments| ToolRequest::GetDetails {
+                    topic: arguments.topic,
+                    target: arguments.target,
+                })
+                .map_err(|error| format!("Invalid arguments: {error}"))
+        }
         other => Err(format!(
-            "Unknown tool {other}. Use {GET_STATES} or {CONTROL}."
+            "Unknown tool {other}. Use {GET_STATES}, {CONTROL}, or {GET_DETAILS}."
         )),
     }
 }
@@ -140,6 +188,32 @@ mod tests {
                 everywhere: true,
                 ..Target::default()
             })
+        );
+    }
+
+    #[test]
+    fn parses_detail_queries() {
+        let request = parse(&call(
+            GET_DETAILS,
+            json!({"topic": "automations", "target": {"entities": ["light.front_porch"]}}),
+        ))
+        .unwrap();
+        assert_eq!(
+            request,
+            ToolRequest::GetDetails {
+                topic: Topic::Automations,
+                target: Target {
+                    entities: vec!["light.front_porch".into()],
+                    ..Target::default()
+                },
+            }
+        );
+        assert!(
+            parse(&call(
+                GET_DETAILS,
+                json!({"topic": "config_entries", "target": {}})
+            ))
+            .is_err()
         );
     }
 

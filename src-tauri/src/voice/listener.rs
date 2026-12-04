@@ -221,6 +221,7 @@ impl Listener {
             self.preroll.push(&audio);
             if self.wake.hears(&audio) && self.conversation.wake(Instant::now()) {
                 log::info!("wake word heard");
+                self.host.woke();
                 self.begin_listening();
             }
             return;

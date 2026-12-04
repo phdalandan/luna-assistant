@@ -84,9 +84,49 @@ pub struct ServiceCall {
     pub data: Map<String, Value>,
 }
 
+/// Read-only questions the assistant may ask beyond the cached states. Never free text.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Query {
+    /// Automations, scripts, scenes, and devices related to an entity.
+    Related { entity_id: String },
+    /// An automation's triggers, conditions, and actions.
+    AutomationConfig { entity_id: String },
+    /// A script's sequence of actions.
+    ScriptConfig { entity_id: String },
+    /// Logbook entries for these entities since `start_time` (ISO 8601).
+    Logbook {
+        entity_ids: Vec<String>,
+        start_time: String,
+    },
+}
+
+impl Query {
+    fn message(&self) -> Value {
+        match self {
+            Self::Related { entity_id } => {
+                json!({"type": "search/related", "item_type": "entity", "item_id": entity_id})
+            }
+            Self::AutomationConfig { entity_id } => {
+                json!({"type": "automation/config", "entity_id": entity_id})
+            }
+            Self::ScriptConfig { entity_id } => {
+                json!({"type": "script/config", "entity_id": entity_id})
+            }
+            Self::Logbook {
+                entity_ids,
+                start_time,
+            } => {
+                json!({"type": "logbook/get_events", "start_time": start_time, "entity_ids": entity_ids})
+            }
+        }
+    }
+}
+
 /// The only Home Assistant operations the assistant can use.
 pub trait HomeApi {
     fn call_service(&self, call: &ServiceCall) -> impl Future<Output = Result<(), HaError>> + Send;
+
+    fn query(&self, query: &Query) -> impl Future<Output = Result<Value, HaError>> + Send;
 
     /// Reads every state from Home Assistant and applies it to the cache.
     fn refresh_states(&self) -> impl Future<Output = Result<(), HaError>> + Send;
@@ -171,6 +211,13 @@ impl HomeApi for HomeAssistant {
             }))
             .await
             .map(drop)
+    }
+
+    async fn query(&self, query: &Query) -> Result<Value, HaError> {
+        let connection = lock(&self.connection)
+            .clone()
+            .ok_or(HaError::NotConnected)?;
+        connection.request(query.message()).await
     }
 
     async fn refresh_states(&self) -> Result<(), HaError> {

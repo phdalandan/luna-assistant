@@ -138,6 +138,7 @@ struct FakeHost {
     requests: Mutex<Vec<String>>,
     states: Mutex<Vec<VoiceState>>,
     stopped: Mutex<Vec<VoiceError>>,
+    wakes: Mutex<usize>,
     /// When set, a request waits here until it is cancelled.
     hold: Mutex<Option<mpsc::Receiver<()>>>,
     release: Mutex<Option<mpsc::Sender<()>>>,
@@ -154,6 +155,7 @@ impl FakeHost {
             requests: Mutex::default(),
             states: Mutex::default(),
             stopped: Mutex::default(),
+            wakes: Mutex::default(),
             hold: Mutex::default(),
             release: Mutex::default(),
             replies: Mutex::default(),
@@ -191,6 +193,10 @@ impl Host for FakeHost {
 
     fn transcribe(&self, _: &[f32]) -> Result<String, TranscriptionFailed> {
         self.cloud_transcript.lock().unwrap().clone()
+    }
+
+    fn woke(&self) {
+        *self.wakes.lock().unwrap() += 1;
     }
 
     fn cancel(&self) {
@@ -322,6 +328,8 @@ fn wake_word_anywhere_follow_ups_and_unrelated_speech() {
     say(&running, "follow_brightness");
     wait_until("the follow-up", || host.requests().len() == 2);
     settle(&host);
+    // Follow-ups need no wake word, so only the first request prepared the model.
+    assert_eq!(*host.wakes.lock().unwrap(), 1);
     say(&running, "follow_unrelated");
     settle(&host);
     say(&running, "follow_thanks");

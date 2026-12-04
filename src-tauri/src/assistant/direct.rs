@@ -1,5 +1,7 @@
 //! Handles recognised requests without the language model, and shared execution helpers.
-use super::route::{self, Asked, Intent, Resolution, Subject};
+use serde_json::Value;
+
+use super::route::{self, Asked, Intent, Resolution, Setting, Subject};
 use super::session::{Choice, Memory, Offer, Pending, Turn};
 use super::{Home, Metrics, Reply, clock, phrasing};
 use crate::actions::{
@@ -54,6 +56,11 @@ pub async fn handle<A: HomeApi>(
         Intent::Recheck => return Some(recheck(home, memory).await),
         Intent::Control { action, subject } => (subject, Pending::Control(action)),
         Intent::Set { value, subject, .. } => (subject, Pending::Set(value)),
+        Intent::Adjust {
+            setting,
+            up,
+            subject,
+        } => (subject, Pending::Adjust { setting, up }),
         Intent::Query { subject, .. } => (subject, Pending::Query(intent_domains)),
     };
     let domains = pending_domains(&pending);
@@ -141,6 +148,17 @@ async fn perform<A: HomeApi>(
         }
         Pending::Control(action) => (*action, None),
         Pending::Set(value) => (setting_action(&home.cache.read(), &ids)?, Some(*value)),
+        &Pending::Adjust { setting, up } => {
+            let requests = adjustments(&home.cache.read(), &ids, setting, up)?;
+            memory.last_request = Some(pending);
+            if requests.is_empty() {
+                let limit = if up { "bright" } else { "dim" };
+                return Some(Reply::direct(format!(
+                    "It's already as {limit} as it goes."
+                )));
+            }
+            return Some(run(home, memory, requests, None, true).await);
+        }
     };
     memory.last_request = Some(pending);
     let request = ControlRequest {
@@ -154,6 +172,60 @@ async fn perform<A: HomeApi>(
     Some(run(home, memory, vec![request], None, true).await)
 }
 
+/// Brightness moves by this many percentage points per step.
+const BRIGHTNESS_STEP: f64 = 25.0;
+const LOWEST_BRIGHTNESS: f64 = 10.0;
+/// Target temperatures move by one degree per step.
+const TEMPERATURE_STEP: f64 = 1.0;
+
+/// One request per device, since each starts from its own level, leaving out lights already at
+/// the limit. `None` leaves it to the model, such as dimming a light that is off.
+fn adjustments(
+    home: &HomeModel,
+    ids: &[String],
+    setting: Setting,
+    up: bool,
+) -> Option<Vec<ControlRequest>> {
+    let step = if up { 1.0 } else { -1.0 };
+    let requests: Option<Vec<Option<ControlRequest>>> = ids
+        .iter()
+        .map(|id| {
+            let entity = home.entity(id)?;
+            let number = |key: &str| entity.attributes.get(key).and_then(Value::as_f64);
+            let (action, value) = match (setting, entity.domain()) {
+                (Setting::Brightness, "light") => {
+                    let current = match entity.state.as_str() {
+                        "on" => number("brightness").map_or(100.0, |value| value * 100.0 / 255.0),
+                        _ if up => 0.0,
+                        _ => return None,
+                    };
+                    let value = (current + step * BRIGHTNESS_STEP)
+                        .clamp(LOWEST_BRIGHTNESS, 100.0)
+                        .round();
+                    if value == current.round() {
+                        return Some(None);
+                    }
+                    (Action::SetBrightness, value)
+                }
+                (Setting::Temperature, "climate") => {
+                    let target = number("temperature")?;
+                    (Action::SetTemperature, target + step * TEMPERATURE_STEP)
+                }
+                _ => return None,
+            };
+            Some(Some(ControlRequest {
+                action,
+                target: Target {
+                    entities: vec![id.clone()],
+                    ..Target::default()
+                },
+                value: Some(value),
+            }))
+        })
+        .collect();
+    Some(requests?.into_iter().flatten().collect())
+}
+
 /// The domains a request applies to, so a follow-up resolves its new subject the same way.
 fn pending_domains(pending: &Pending) -> Vec<&'static str> {
     match pending {
@@ -165,6 +237,11 @@ fn pending_domains(pending: &Pending) -> Vec<&'static str> {
         Pending::Set(_) => route::domains(&Intent::Set {
             kind: None,
             value: 0.0,
+            subject: Subject::Pronoun,
+        }),
+        Pending::Adjust { setting, up } => route::domains(&Intent::Adjust {
+            setting: *setting,
+            up: *up,
             subject: Subject::Pronoun,
         }),
     }

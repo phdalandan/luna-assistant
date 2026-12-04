@@ -162,6 +162,7 @@ pub fn classify(home: &Home, text: &str) -> Relevance {
             Intent::Control { subject, .. }
             | Intent::Query { subject, .. }
             | Intent::Set { subject, .. }
+            | Intent::Adjust { subject, .. }
             | Intent::FollowUp { subject },
         ) => match subject {
             Subject::Pronoun => Relevance::Request,

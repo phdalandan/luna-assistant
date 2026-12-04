@@ -482,9 +482,15 @@ pub async fn select_model(state: State<'_, AppState>, id: String) -> Result<(), 
 const HOME_ASSISTANT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// Called when Luna's window is shown, so the model is ready before the user asks.
-/// Failures are logged; the model status already tells the user if loading failed.
 #[tauri::command]
 pub async fn prepare_assistant(state: State<'_, AppState>) -> Result<(), CommandError> {
+    prepare(&state).await;
+    Ok(())
+}
+
+/// Loads the local model and its shared prompt. Failures are logged; the model status already
+/// tells the user if loading failed.
+pub async fn prepare(state: &AppState) {
     let spec = match state.settings().and_then(|settings| {
         if settings.inference == InferenceMode::Cloud {
             return Err(AppError::NoActiveModel);
@@ -493,10 +499,10 @@ pub async fn prepare_assistant(state: State<'_, AppState>) -> Result<(), Command
     }) {
         Ok(spec) => spec,
         // Nothing to load: no model is chosen, or a cloud provider answers instead.
-        Err(AppError::NoActiveModel) => return Ok(()),
+        Err(AppError::NoActiveModel) => return,
         Err(error) => {
             log::warn!("cannot prepare the assistant: {error}");
-            return Ok(());
+            return;
         }
     };
     // The shared prompt holds the home layout, so it is prepared only once that is loaded.
@@ -515,7 +521,7 @@ pub async fn prepare_assistant(state: State<'_, AppState>) -> Result<(), Command
     .and_then(|result| result.ok().map(|status| *status));
     if settled != Some(ConnectionStatus::Connected) {
         log::info!("assistant not prepared: Home Assistant is not connected");
-        return Ok(());
+        return;
     }
     let started = std::time::Instant::now();
     match assistant::warm_up(&state.engine, &spec, state.home()).await {
@@ -526,7 +532,6 @@ pub async fn prepare_assistant(state: State<'_, AppState>) -> Result<(), Command
         ),
         Err(error) => log::error!("failed to prepare the assistant: {error}"),
     }
-    Ok(())
 }
 
 #[tauri::command]

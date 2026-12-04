@@ -121,7 +121,6 @@ fn cloud_message(provider: CloudProvider, failure: CloudFailure) -> String {
 fn assistant_message(error: &AssistantError) -> String {
     match error {
         AssistantError::Inference(error) => return inference_message(error),
-        AssistantError::TooManySteps => "Luna couldn't work that out. Try rephrasing.",
         AssistantError::Cancelled => "Stopped.",
         AssistantError::Busy => "Luna is still working on your last request.",
         AssistantError::ConfirmationExpired => "That request expired. Ask again.",
@@ -176,7 +175,6 @@ mod tests {
                 "exit status 1: bad magic".into(),
             )),
             AppError::from(ModelError::InUse("qwen3-8b".into())),
-            AppError::from(AssistantError::TooManySteps),
             AppError::NoActiveModel,
             AppError::UnknownCloudModel(CloudProvider::OpenAi, "qwen3-8b".into()),
             AppError::from(InferenceError::Cloud {

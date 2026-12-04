@@ -24,6 +24,29 @@ pub struct AreaEntry {
 pub struct DeviceEntry {
     pub id: String,
     pub area_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub name_by_user: Option<String>,
+    #[serde(default)]
+    pub manufacturer: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub sw_version: Option<String>,
+    #[serde(default)]
+    pub hw_version: Option<String>,
+    /// Such as `("mac", "e8:48:b8:d6:c4:f0")`.
+    #[serde(default)]
+    pub connections: Vec<(String, String)>,
+    #[serde(default)]
+    pub via_device_id: Option<String>,
+}
+
+impl DeviceEntry {
+    pub fn display_name(&self) -> Option<&str> {
+        self.name_by_user.as_deref().or(self.name.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -36,6 +59,9 @@ pub struct EntityEntry {
     pub aliases: Vec<Option<String>>,
     pub hidden_by: Option<String>,
     pub entity_category: Option<String>,
+    /// The integration that provides the entity, such as "tplink".
+    #[serde(default)]
+    pub platform: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -116,7 +142,7 @@ pub struct Home {
     pub areas: Vec<Area>,
     pub entities: BTreeMap<String, Entity>,
     entity_registry: HashMap<String, EntityEntry>,
-    device_areas: HashMap<String, String>,
+    devices: HashMap<String, DeviceEntry>,
 }
 
 impl Home {
@@ -147,10 +173,10 @@ impl Home {
                 .into_iter()
                 .map(|entry| (entry.entity_id.clone(), entry))
                 .collect(),
-            device_areas: registries
+            devices: registries
                 .devices
                 .into_iter()
-                .filter_map(|device| Some((device.id, device.area_id?)))
+                .map(|device| (device.id.clone(), device))
                 .collect(),
         };
         for state in states {
@@ -174,7 +200,7 @@ impl Home {
         let area_id = entry.and_then(|entry| {
             entry.area_id.clone().or_else(|| {
                 let device_id = entry.device_id.as_ref()?;
-                self.device_areas.get(device_id).cloned()
+                self.devices.get(device_id)?.area_id.clone()
             })
         });
         let name = state
@@ -211,6 +237,7 @@ impl Home {
                 aliases: Vec::new(),
                 hidden_by: None,
                 entity_category: Some("config".into()),
+                platform: None,
             },
         );
         if let Some(entity) = self.entities.get_mut(entity_id) {
@@ -265,6 +292,33 @@ impl Home {
         })
     }
 
+    /// The device an entity belongs to, from the device registry.
+    pub fn device_of(&self, entity_id: &str) -> Option<&DeviceEntry> {
+        let device_id = self.entity_registry.get(entity_id)?.device_id.as_ref()?;
+        self.devices.get(device_id)
+    }
+
+    pub fn device(&self, device_id: &str) -> Option<&DeviceEntry> {
+        self.devices.get(device_id)
+    }
+
+    /// Every entity of a device, including configuration and diagnostic ones.
+    pub fn entities_of_device(&self, device_id: &str) -> Vec<&Entity> {
+        self.entities
+            .values()
+            .filter(|entity| {
+                self.entity_registry
+                    .get(&entity.id)
+                    .is_some_and(|entry| entry.device_id.as_deref() == Some(device_id))
+            })
+            .collect()
+    }
+
+    /// The integration that provides an entity, such as "tplink".
+    pub fn integration_of(&self, entity_id: &str) -> Option<&str> {
+        self.entity_registry.get(entity_id)?.platform.as_deref()
+    }
+
     pub fn floor_id_of(&self, entity: &Entity) -> Option<&str> {
         let area = self.area(entity.area_id.as_deref()?)?;
         area.floor_id.as_deref()
@@ -317,6 +371,7 @@ pub mod fixtures {
             aliases: vec![],
             hidden_by: None,
             entity_category: None,
+            platform: None,
         }
     }
 
@@ -390,6 +445,14 @@ pub mod fixtures {
             devices: vec![DeviceEntry {
                 id: "lamp_device".into(),
                 area_id: Some("living_room".into()),
+                name: Some("Living Room Lamp".into()),
+                name_by_user: None,
+                manufacturer: Some("TP-Link".into()),
+                model: Some("L530 Series".into()),
+                sw_version: Some("1.3.1".into()),
+                hw_version: Some("1.0".into()),
+                connections: vec![("mac".into(), "e8:48:b8:00:00:01".into())],
+                via_device_id: None,
             }],
             entities: vec![
                 entity_entry("light.living_room_lamp", None, Some("lamp_device")),
@@ -523,6 +586,7 @@ mod tests {
             aliases: vec!["stove light".into()].into_iter().map(Some).collect(),
             hidden_by: None,
             entity_category: None,
+            platform: None,
         });
         home.replace_registries(registries);
         let kitchen = home.entity("light.kitchen").unwrap();

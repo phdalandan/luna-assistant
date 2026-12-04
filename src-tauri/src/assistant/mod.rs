@@ -2,6 +2,7 @@
 //! and Rust validates and executes whatever it proposes.
 mod clock;
 mod context;
+mod details;
 mod direct;
 mod phrasing;
 mod relevance;
@@ -32,8 +33,12 @@ use session::{MAX_REFERENCED, Turn};
 use tools::ToolRequest;
 
 const MAX_STEPS: usize = 4;
-const OUT_OF_SCOPE: &str = "I can only help with your home.";
-const HISTORY_TURNS: usize = 3;
+const OUT_OF_SCOPE: &str = "Sorry, I can only help with things around your home.";
+const HISTORY_TURNS: usize = 6;
+/// Sent when the model describes an action instead of taking it, so nothing is claimed undone.
+const ACT_DONT_NARRATE: &str = "Nothing was changed: you described an action without calling a tool. \
+Call control to act, or ask one short question.";
+const NOT_DONE: &str = "Sorry, I couldn't do that. Could you say it another way?";
 /// Replies are spoken, so a model reply never runs longer than this.
 const MAX_SENTENCES: usize = 2;
 /// Openings of sentences that narrate what the model is doing rather than answer.
@@ -49,15 +54,19 @@ const NARRATION: &[&str] = &[
 ];
 
 const INSTRUCTIONS: &str = "You are Luna, the voice assistant for one Home Assistant home. \
-You help only with this home: its devices, sensors, rooms, and their states. \
+You help with this home: its devices, sensors, rooms, automations, and their states. \
 Requests like \"I'm heading to bed\" or \"it's too warm\" are about the home. \
-For questions unrelated to the home, reply exactly: I can only help with your home. Never use that reply after calling a tool.
+Talk like a friendly person in an ongoing conversation: use what was said earlier, and answer small talk such as greetings \
+or \"how are you\" warmly in one short sentence. \
+For other questions unrelated to the home, reply exactly: Sorry, I can only help with things around your home. Never use that reply after calling a tool.
 
 Rules:
 - Answer only from this home's data: the request context and tool results. Use control to change devices. \
-When a state you need is not in the request context, call get_states before answering. \
+The request context has live states: answer from it right away and act on it without calling get_states first. \
+Call get_states only for devices that are not listed. \
+For automations, scripts, device details such as model or firmware, or when something last changed, call get_details. \
 Never offer to look something up, never say you cannot check, and never answer from general knowledge.
-- If asked about an earlier answer, check the device again with get_states. Never take an answer back without checking.
+- If the user doubts an earlier answer, check the device again with get_states. Never take an answer back without checking.
 - The request context shows the true current states. Never say something changed unless control changed it in this turn. \
 If the user says an action did not work, call control again. If the user only states or disputes a state, report the current state and change nothing.
 - Only use floor, area, and entity IDs from the home layout, the request context, or tool results. Never invent IDs or devices.
@@ -69,7 +78,8 @@ Only when the user names an exception, use one control call with exclude_entitie
 - \"It\", \"that\", and \"them\" mean the recently referenced entities.
 - To undo the last action, use control to restore the states listed before the last action.
 - If a request is ambiguous, or a tool call is rejected and you cannot fix it, ask one short question.
-- Luna asks the user to confirm unlocking and opening doors. Just call control.
+- Luna asks the user to confirm unlocking, opening doors, and changing automations. Just call control.
+- Only say something was done when a control result in this turn says so.
 - Never state the time unless the request context gives it.
 - Never mention the request context, tools, or IDs.
 - Reply casually in one or two short sentences, like \"Yep, it's on.\" or \"Nope, it's off. Want me to turn it on?\" \
@@ -80,8 +90,6 @@ Do not repeat the request. Never use em dashes.";
 pub enum AssistantError {
     #[error(transparent)]
     Inference(#[from] InferenceError),
-    #[error("model did not finish within {MAX_STEPS} steps")]
-    TooManySteps,
     #[error("request cancelled")]
     Cancelled,
     #[error("another request is in progress")]
@@ -311,10 +319,24 @@ async fn ask_model<A: HomeApi>(
 
         reply.metrics.inference.add(completion.timings);
         let message = completion.message;
+        if message.tool_calls.is_empty()
+            && reply.results.is_empty()
+            && narrates_only(&message.content)
+        {
+            log::info!("model described an action without taking it");
+            messages.push(message);
+            messages.push(ChatMessage::new(Role::User, ACT_DONT_NARRATE));
+            continue;
+        }
         if message.tool_calls.is_empty() {
             memory.record(turn);
-            let model_wrote = !strip_reasoning(&message.content).trim().is_empty();
-            reply.text = final_text(&message.content, &reply.results);
+            let answer = answer(&message.content);
+            let model_wrote = answer.is_some();
+            reply.text = match answer {
+                Some(answer) => answer,
+                None if !reply.results.is_empty() => reply.results.join(" "),
+                None => "Sorry, I don't have an answer for that.".into(),
+            };
             if !model_wrote && !notes.is_empty() {
                 reply.text = format!("{} {}", notes.join(" "), reply.text);
             }
@@ -381,7 +403,15 @@ async fn ask_model<A: HomeApi>(
         }
     }
     memory.record(turn);
-    Err(AssistantError::TooManySteps)
+    log::warn!("model did not finish within {MAX_STEPS} steps");
+    // Verified actions are still reported, so the user never repeats them.
+    notes.append(&mut reply.results);
+    reply.text = if notes.is_empty() {
+        NOT_DONE.into()
+    } else {
+        notes.join(" ")
+    };
+    Ok(reply)
 }
 
 /// Calls that leave the same entity in opposite states, such as turning a floor off and one
@@ -467,7 +497,7 @@ async fn run_tool<A: HomeApi>(
         }
     };
     let target = match &request {
-        ToolRequest::GetStates(target) => target,
+        ToolRequest::GetStates(target) | ToolRequest::GetDetails { target, .. } => target,
         ToolRequest::Control(control) => &control.target,
     };
     let excludes = !target.exclude_entities.is_empty() || !target.exclude_areas.is_empty();
@@ -485,6 +515,9 @@ async fn run_tool<A: HomeApi>(
         );
     }
     match request {
+        ToolRequest::GetDetails { topic, target } => {
+            ToolOutcome::Text(details::describe(home, topic, &target).await)
+        }
         ToolRequest::GetStates(target) => {
             let snapshot = home.cache.read();
             ToolOutcome::Text(match actions::select(&snapshot, &target) {
@@ -589,36 +622,28 @@ fn history_messages(history: &[Interaction]) -> Vec<ChatMessage> {
         .collect()
 }
 
-fn final_text(content: &str, results: &[String]) -> String {
+/// The model's reply without reasoning, em dashes, or narration such as "I'll ask for
+/// clarification.", at most two sentences. `None` when nothing is left.
+fn answer(content: &str) -> Option<String> {
     let text = strip_reasoning(content)
         .replace(" \u{2014} ", ", ")
-        .replace('\u{2014}', ", ")
-        .trim()
-        .to_owned();
-    match (text.is_empty(), results.is_empty()) {
-        (false, _) => brief(&text),
-        (true, false) => results.join(" "),
-        (true, true) => "Sorry, I don't have an answer for that.".into(),
-    }
+        .replace('\u{2014}', ", ");
+    let answers: Vec<&str> = sentences(&text)
+        .into_iter()
+        .filter(|sentence| !is_narration(sentence))
+        .collect();
+    (!answers.is_empty()).then(|| answers[..answers.len().min(MAX_SENTENCES)].join(" "))
 }
 
-/// Drops narration such as "I'll ask for clarification." and keeps at most two sentences.
-fn brief(text: &str) -> String {
-    let sentences = sentences(text);
-    let answers: Vec<&str> = sentences
-        .iter()
-        .copied()
-        .filter(|sentence| {
-            let lower = sentence.to_lowercase();
-            !NARRATION.iter().any(|opening| lower.starts_with(opening))
-        })
-        .collect();
-    let kept = if answers.is_empty() {
-        &sentences
-    } else {
-        &answers
-    };
-    kept[..kept.len().min(MAX_SENTENCES)].join(" ")
+/// A reply that only announces what the model will do, such as "I'll turn off the lights."
+fn narrates_only(content: &str) -> bool {
+    let sentences = sentences(strip_reasoning(content));
+    !sentences.is_empty() && sentences.iter().all(|sentence| is_narration(sentence))
+}
+
+fn is_narration(sentence: &str) -> bool {
+    let lower = sentence.to_lowercase().replace('\u{2019}', "'");
+    NARRATION.iter().any(|opening| lower.starts_with(opening))
 }
 
 /// Splits after ".", "?", or "!" followed by a space, so "2.4G" and "26.5°" stay whole.

@@ -44,7 +44,8 @@ fn steps(before: &Entity, now: &Entity) -> Option<Vec<(Action, Option<f64>)>> {
     let state = before.state.as_str();
     let unchanged = now.state == before.state;
     let step = match (before.domain(), state) {
-        ("light", "off") | ("switch" | "fan" | "input_boolean" | "media_player", "off") => {
+        ("light", "off")
+        | ("switch" | "fan" | "input_boolean" | "media_player" | "automation", "off") => {
             (!unchanged).then_some((Action::TurnOff, None))
         }
         ("light", "on") => match brightness_percent(before) {
@@ -54,7 +55,7 @@ fn steps(before: &Entity, now: &Entity) -> Option<Vec<(Action, Option<f64>)>> {
             Some(_) => None,
             None => (!unchanged).then_some((Action::TurnOn, None)),
         },
-        ("switch" | "fan" | "input_boolean" | "media_player", "on") => {
+        ("switch" | "fan" | "input_boolean" | "media_player" | "automation", "on") => {
             (!unchanged).then_some((Action::TurnOn, None))
         }
         ("climate", "off") => (!unchanged).then_some((Action::TurnOff, None)),

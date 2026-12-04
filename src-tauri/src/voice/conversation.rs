@@ -20,7 +20,7 @@ impl Default for Timing {
     fn default() -> Self {
         Self {
             preroll: Duration::from_secs(5),
-            active_window: Duration::from_secs(20),
+            active_window: Duration::from_secs(30),
             silence_timeout: Duration::from_secs(8),
             wake_check: Duration::from_millis(1500),
             max_utterance: Duration::from_secs(15),
@@ -290,7 +290,7 @@ mod tests {
             assert!(!conversation.heard(Heard::Ignored, now + seconds(1.0)));
         }
         assert_eq!(conversation.state(), State::Passive);
-        assert!(now <= start + seconds(2.0 + 20.0 + 5.0));
+        assert!(now <= start + seconds(2.0) + Timing::default().active_window + seconds(5.0));
     }
 
     #[test]

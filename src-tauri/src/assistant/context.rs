@@ -189,7 +189,7 @@ pub fn describe_states(home: &Home, entities: &[&Entity]) -> String {
         .collect()
 }
 
-fn describe(home: &Home, entity: &Entity) -> String {
+pub(super) fn describe(home: &Home, entity: &Entity) -> String {
     let area = entity
         .area_id
         .as_deref()
@@ -216,6 +216,7 @@ fn details(entity: &Entity) -> String {
     if let Some(class) = entity.device_class() {
         details.push(format!("class {class}"));
     }
+    details.extend(super::details::last_ran(entity));
     if let Some(brightness) = entity.attributes.get("brightness").and_then(Value::as_f64) {
         details.push(format!(
             "brightness {}%",
